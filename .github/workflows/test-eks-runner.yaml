@@ -1,0 +1,16 @@
+name: Test EKS ARC Runner
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-runner:
+    runs-on: eks-runners
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify EKS pod environment
+        run: |
+          echo "Hostname: $(hostname)"
+          echo "Architecture: $(uname -m)"
