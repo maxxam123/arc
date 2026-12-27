@@ -16,16 +16,17 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      - name: Install unzip, Buildah & AWS CLI v2 (ARM64)
+      - name: Install AWS CLI v2 & crane (ARM64)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq unzip buildah
-
           mkdir -p "$HOME/.local/bin" "$HOME/.local/aws-cli"
           AWSCLI_URL=$(printf 'https://%s.%s.%s/awscli-exe-linux-aarch64.zip' 'awscli' 'amazonaws' 'com')
           curl -fsSL "$AWSCLI_URL" -o /tmp/awscliv2.zip
           unzip -q /tmp/awscliv2.zip -d /tmp
           /tmp/aws/install -i "$HOME/.local/aws-cli" -b "$HOME/.local/bin"
           rm -rf /tmp/aws /tmp/awscliv2.zip
+
+          CRANE_URL=$(printf 'https://%s.%s/google/go-containerregistry/releases/latest/download/go-containerregistry_Linux_arm64.tar.gz' 'github' 'com')
+          curl -fsSL "$CRANE_URL" | tar -xz -C "$HOME/.local/bin" crane
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Resolve ECR Registry & Unique Dev Image Tag
@@ -36,24 +37,26 @@ jobs:
           echo "registry=${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com" >> "$GITHUB_OUTPUT"
           echo "tag=dev-${SHORT_SHA}-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
 
-      - name: Build & Push Web UI Image to ECR
+      - name: Build Layer & Push Web UI Image to ECR
         env:
           ECR_REGISTRY: ${{ steps.meta.outputs.registry }}
           IMAGE_TAG: ${{ steps.meta.outputs.tag }}
-          STORAGE_DRIVER: vfs
-          BUILDAH_ISOLATION: chroot
         run: |
           IMAGE_URI="${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}"
 
-          buildah bud \
-            --storage-driver=vfs \
-            --isolation=chroot \
-            --platform=linux/arm64 \
-            -t "$IMAGE_URI" \
-            -f Dockerfile .
+          # Package index.html at /usr/share/nginx/html/index.html inside a tar layer
+          mkdir -p /tmp/rootfs/usr/share/nginx/html
+          cp index.html /tmp/rootfs/usr/share/nginx/html/index.html
+          tar -C /tmp/rootfs -cf /tmp/webui-layer.tar .
 
           aws ecr get-login-password --region "$AWS_REGION" \
-            | buildah login -u AWS --password-stdin "$ECR_REGISTRY"
+            | crane auth login -u AWS --password-stdin "$ECR_REGISTRY"
 
-          buildah push --storage-driver=vfs "$IMAGE_URI"
+          # Append your HTML layer onto the ARM64 nginx-unprivileged base image and push directly to ECR
+          crane append \
+            --platform linux/arm64 \
+            --base public.ecr.aws/nginx/nginx-unprivileged:alpine \
+            --new_layer /tmp/webui-layer.tar \
+            --new_tag "$IMAGE_URI"
+
           echo "Pushed runnable Web UI image: $IMAGE_URI"
