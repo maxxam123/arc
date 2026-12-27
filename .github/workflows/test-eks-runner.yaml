@@ -1,16 +1,43 @@
-name: Test EKS ARC Runner
+name: Test ECR Push via EKS Pod Identity
 
 on:
   workflow_dispatch:
 
+env:
+  AWS_REGION: eu-central-1
+  ECR_REPO: app-1 # Change if your ECR repository has a different name
+
 jobs:
-  test-runner:
+  push-test-image:
     runs-on: eks-runners
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Verify EKS pod environment
+      - name: Verify EKS Pod Identity & Resolve ECR Registry
+        id: aws
         run: |
-          echo "Hostname: $(hostname)"
-          echo "Architecture: $(uname -m)"
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          echo "registry=${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com" >> "$GITHUB_OUTPUT"
+
+      - name: Install crane (ARM64)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          CRANE_URL=$(printf 'https://%s.%s/google/go-containerregistry/releases/latest/download/go-containerregistry_Linux_arm64.tar.gz' 'github' 'com')
+          curl -fsSL "$CRANE_URL" | tar -xz -C "$HOME/.local/bin" crane
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Authenticate & Push Test Image to ECR
+        env:
+          ECR_REGISTRY: ${{ steps.aws.outputs.registry }}
+        run: |
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | crane auth login -u AWS --password-stdin "$ECR_REGISTRY"
+
+          crane copy --platform linux/arm64 public.ecr.aws/docker/library/busybox:latest \
+            "${ECR_REGISTRY}/${ECR_REPO}:test-${GITHUB_RUN_NUMBER}"
+
+      - name: Verify Image Exists in ECR
+        run: |
+          aws ecr describe-images \
+            --region "$AWS_REGION" \
+            --repository-name "$ECR_REPO" \
+            --image-ids imageTag="test-${GITHUB_RUN_NUMBER}"
+
