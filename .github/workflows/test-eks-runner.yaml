@@ -16,8 +16,10 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      - name: Install AWS CLI v2 & Buildah (ARM64)
+      - name: Install unzip, Buildah & AWS CLI v2 (ARM64)
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq unzip buildah
+
           mkdir -p "$HOME/.local/bin" "$HOME/.local/aws-cli"
           AWSCLI_URL=$(printf 'https://%s.%s.%s/awscli-exe-linux-aarch64.zip' 'awscli' 'amazonaws' 'com')
           curl -fsSL "$AWSCLI_URL" -o /tmp/awscliv2.zip
@@ -25,8 +27,6 @@ jobs:
           /tmp/aws/install -i "$HOME/.local/aws-cli" -b "$HOME/.local/bin"
           rm -rf /tmp/aws /tmp/awscliv2.zip
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-          sudo apt-get update -qq && sudo apt-get install -y -qq buildah
 
       - name: Resolve ECR Registry & Unique Dev Image Tag
         id: meta
@@ -40,11 +40,13 @@ jobs:
         env:
           ECR_REGISTRY: ${{ steps.meta.outputs.registry }}
           IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+          STORAGE_DRIVER: vfs
           BUILDAH_ISOLATION: chroot
         run: |
           IMAGE_URI="${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}"
 
           buildah bud \
+            --storage-driver=vfs \
             --isolation=chroot \
             --platform=linux/arm64 \
             -t "$IMAGE_URI" \
@@ -53,5 +55,5 @@ jobs:
           aws ecr get-login-password --region "$AWS_REGION" \
             | buildah login -u AWS --password-stdin "$ECR_REGISTRY"
 
-          buildah push "$IMAGE_URI"
+          buildah push --storage-driver=vfs "$IMAGE_URI"
           echo "Pushed runnable Web UI image: $IMAGE_URI"
